@@ -8,9 +8,24 @@ export const statusOf = (d) =>
   d <= 3 ? { label:'Critical',      color:'#f97316', bg:'rgba(249,115,22,.12)' } :
   d <= 7 ? { label:'Expiring Soon', color:'#eab308', bg:'rgba(234,179,8,.12)'  } :
            { label:'Active',        color:'#10b981', bg:'rgba(16,185,129,.12)' };
+export const formatDuration = (value, type) => {
+  const unit = { days:'day', months:'month', years:'year' }[type] || type;
+  return `${value} ${unit}${Number(value) === 1 ? '' : 's'}`;
+};
 export const calcExpiry = (start, type, val) => {
   const d = new Date(start);
-  type === 'months' ? d.setMonth(d.getMonth()+parseInt(val)) : d.setDate(d.getDate()+parseInt(val));
+  const duration = parseInt(val, 10);
+  if (type === 'years') {
+    const month = d.getMonth();
+    d.setFullYear(d.getFullYear()+duration);
+    if (d.getMonth() !== month) {
+      d.setDate(0);
+    }
+  } else if (type === 'months') {
+    d.setMonth(d.getMonth()+duration);
+  } else {
+    d.setDate(d.getDate()+duration);
+  }
   return d.toISOString().split('T')[0];
 };
 export const todayStr = () => new Date().toISOString().split('T')[0];
@@ -21,7 +36,7 @@ export const getClientRows = (c, biz) => {
   const rows = [
     ['Amount', biz==='hostel' ? `Rs.${c.amount}/mo` : `Rs.${c.amount}`],
     ['Expiry', c.expiryDate],
-    ['Duration', `${c.durationValue} ${c.durationType}`],
+    ['Duration', formatDuration(c.durationValue, c.durationType)],
   ];
   if (biz==='gym'&&c.weight)           rows.push(['Weight',`${c.weight} kg`]);
   if (biz==='coaching'&&c.courseName)  rows.push(['Course',c.courseName]);

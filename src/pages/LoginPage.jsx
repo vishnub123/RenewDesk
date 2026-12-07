@@ -1,35 +1,73 @@
 import { useState, useEffect, useRef } from 'react';
 import { Inp, Btn } from '../components/ui/Atoms';
 import useAuth from '../context/useAuth';
+import { validatePassword } from '../utils/passwordValidator';
+import { isFirebaseConfigured } from '../utils/firebaseClient';
+
+const authErrorMessage = error => {
+  const messages = {
+    'auth/email-already-in-use': 'This email is already registered.',
+    'auth/invalid-email': 'Enter a valid email address.',
+    'auth/invalid-credential': 'Invalid email or password.',
+    'auth/invalid-login-credentials': 'Invalid email or password.',
+    'auth/user-not-found': 'No account was found for this email.',
+    'auth/wrong-password': 'Invalid email or password.',
+    'auth/weak-password': 'Choose a stronger password.',
+    'auth/too-many-requests': 'Too many attempts. Please wait and try again.',
+    'auth/network-request-failed': 'Network error. Check your connection and try again.',
+    'auth/operation-not-allowed': 'Email/password sign-in is not enabled in Firebase.'
+  };
+  return messages[error?.code] || error?.message || 'Authentication failed. Please try again.';
+};
 
 export default function LoginPage({ onRegister }) {
-  const { setOwner, owners, setRememberMe, authMethod, setAuthMethod, rememberMe, handleGoogleSignIn } = useAuth();
-  const [pinForm, setPinForm] = useState({ businessName: '', pin: '' });
+  const {
+    setRememberMe,
+    rememberMe,
+    handleGoogleSignIn,
+    signInWithEmail,
+    migratePinOwner,
+    resetPassword
+  } = useAuth();
+  const [mode, setMode] = useState('login');
   const [emailForm, setEmailForm] = useState({ email: '', password: '' });
+  const [resetEmail, setResetEmail] = useState('');
+  const [migrationForm, setMigrationForm] = useState({
+    businessName: '',
+    pin: '',
+    email: '',
+    password: '',
+    confirmPassword: ''
+  });
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoaded, setGoogleLoaded] = useState(false);
   const googleButtonRef = useRef(null);
+  const googleInitializedRef = useRef(false);
 
   useEffect(() => {
     loadGoogleButton();
   }, []);
 
-  // Second effect to render button once script AND DOM element are ready
   useEffect(() => {
     if (window.google && googleButtonRef.current) {
       renderGoogleButton();
     }
-  }, [googleLoaded]);
+  }, [googleLoaded, mode]);
+
+  const changeMode = nextMode => {
+    setMode(nextMode);
+    setError('');
+    setSuccess('');
+  };
 
   const loadGoogleButton = () => {
-    // Check if script is already loaded
     if (window.google) {
       setGoogleLoaded(true);
       return;
     }
 
-    // Avoid adding duplicate scripts
     if (document.querySelector('script[src="https://accounts.google.com/gsi/client"]')) {
       return;
     }
@@ -38,136 +76,103 @@ export default function LoginPage({ onRegister }) {
     script.src = 'https://accounts.google.com/gsi/client';
     script.async = true;
     script.defer = true;
-    script.onload = () => {
-      console.log('Google Sign-In script loaded successfully');
-      setGoogleLoaded(true);
-    };
-    script.onerror = () => {
-      console.error('Failed to load Google Sign-In script');
-    };
+    script.onload = () => setGoogleLoaded(true);
+    script.onerror = () => console.error('Failed to load Google Sign-In script');
     document.head.appendChild(script);
   };
 
   const renderGoogleButton = () => {
     const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-    
-    if (!clientId || clientId.trim() === '') {
-      console.error('❌ Google Client ID not configured!');
-      console.log('To enable Google Sign-In:');
-      console.log('1. SetVITE_GOOGLE_CLIENT_ID in your .env file locally');
-      console.log('2. Add VITE_GOOGLE_CLIENT_ID to Vercel Environment Variables in dashboard');
-      return;
-    }
-
-    if (!window.google) {
-      console.error('Google library not loaded yet');
-      return;
-    }
-
-    if (!googleButtonRef.current) {
-      console.error('Google button container not found');
-      return;
-    }
+    if (!clientId || !clientId.trim() || !window.google || !googleButtonRef.current) return;
 
     try {
-      window.google.accounts.id.initialize({
-        client_id: clientId,
-        callback: handleGoogleCallback,
-      });
+      if (!googleInitializedRef.current) {
+        window.google.accounts.id.initialize({
+          client_id: clientId,
+          callback: handleGoogleCallback
+        });
+        googleInitializedRef.current = true;
+      }
       window.google.accounts.id.renderButton(
         googleButtonRef.current,
         { theme: 'outline', size: 'large', width: '100%' }
       );
-      console.log('✓ Google Sign-In button rendered successfully');
-    } catch (err) {
-      console.error('Error rendering Google button:', err);
+    } catch (renderError) {
+      console.error('Error rendering Google button:', renderError);
     }
   };
 
-  const handleGoogleCallback = (response) => {
+  const handleGoogleCallback = response => {
     setError('');
     setLoading(true);
-    
     try {
-      if (!response || !response.credential) {
-        console.error('Google response missing credential:', response);
-        setError('Failed to get Google credentials. Check console for details.');
-        setLoading(false);
+      if (!response?.credential) {
+        setError('Google did not return credentials. Please try again.');
         return;
       }
-
-      console.log('✓ Google sign-in response received');
-      const owner = handleGoogleSignIn(response);
-      
-      if (owner) {
-        console.log('✓ User signed in:', owner.email);
-        setError('');
-      } else {
-        console.error('handleGoogleSignIn returned null');
-        setError('Failed to process Google sign-in');
+      if (!handleGoogleSignIn(response)) {
+        setError('Could not sign in with this Google account.');
       }
-    } catch (err) {
-      console.error('Google sign-in error:', err);
-      setError('Google sign-in failed: ' + err.message);
+    } catch (signInError) {
+      setError(authErrorMessage(signInError));
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
-  const handlePinLogin = () => {
+  const handleEmailLogin = async () => {
     setError('');
     setLoading(true);
-    
-    if (!pinForm.businessName.trim() || !pinForm.pin.trim()) {
-      setError('Please fill in all fields');
+    try {
+      if (!emailForm.email.trim() || !emailForm.password) {
+        throw new Error('Please enter your email and password.');
+      }
+      await signInWithEmail(emailForm.email, emailForm.password);
+      setEmailForm({ email: '', password: '' });
+    } catch (signInError) {
+      setError(authErrorMessage(signInError));
+    } finally {
       setLoading(false);
-      return;
     }
-
-    const owner = owners.find(o => 
-      o.businessName.toLowerCase() === pinForm.businessName.toLowerCase() && 
-      o.pin === pinForm.pin
-    );
-    
-    if (!owner) {
-      setError('Invalid business name or PIN');
-      setLoading(false);
-      return;
-    }
-
-    setRememberMe(rememberMe);
-    setOwner(owner);
-    setPinForm({ businessName: '', pin: '' });
-    setLoading(false);
   };
 
-  const handleEmailLogin = () => {
+  const handlePasswordReset = async () => {
     setError('');
+    setSuccess('');
     setLoading(true);
-    
-    if (!emailForm.email.trim() || !emailForm.password.trim()) {
-      setError('Please fill in all fields');
+    try {
+      if (!resetEmail.trim()) throw new Error('Enter your email address.');
+      await resetPassword(resetEmail);
+      setSuccess('Password reset email sent. Check your inbox and spam folder.');
+    } catch (resetError) {
+      setError(authErrorMessage(resetError));
+    } finally {
       setLoading(false);
-      return;
     }
-
-    const owner = owners.find(o => 
-      o.email && o.email.toLowerCase() === emailForm.email.toLowerCase() && 
-      o.password === emailForm.password
-    );
-    
-    if (!owner) {
-      setError('Invalid email or password');
-      setLoading(false);
-      return;
-    }
-
-    setRememberMe(rememberMe);
-    setOwner(owner);
-    setEmailForm({ email: '', password: '' });
-    setLoading(false);
   };
 
-  const handleLogin = authMethod === 'pin' ? handlePinLogin : handleEmailLogin;
+  const handlePinMigration = async () => {
+    setError('');
+    setSuccess('');
+    setLoading(true);
+    try {
+      const { businessName, pin, email, password, confirmPassword } = migrationForm;
+      if (!businessName.trim() || !pin.trim() || !email.trim() || !password) {
+        throw new Error('Please fill in all fields.');
+      }
+      if (password !== confirmPassword) throw new Error('Passwords do not match.');
+      const passwordRules = validatePassword(password);
+      if (!Object.values(passwordRules).every(Boolean)) {
+        throw new Error('Password must contain 6+ characters, an uppercase letter, a number, and a special character.');
+      }
+      await migratePinOwner({ businessName, pin, email, password });
+      setMigrationForm({ businessName: '', pin: '', email: '', password: '', confirmPassword: '' });
+    } catch (migrationError) {
+      setError(authErrorMessage(migrationError));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <div style={{ padding: '64px 24px 32px', minHeight: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
@@ -178,148 +183,71 @@ export default function LoginPage({ onRegister }) {
       </div>
 
       <div style={{ background: 'rgba(255,255,255,.04)', border: '1px solid rgba(255,255,255,.08)', borderRadius: 20, padding: '24px 20px', marginBottom: 16 }}>
-        
-        {/* Auth Method Toggle */}
-        <div style={{ display: 'flex', gap: 8, marginBottom: 24, background: 'rgba(255,255,255,.06)', padding: 4, borderRadius: 8 }}>
-          <button
-            onClick={() => setAuthMethod('pin')}
-            style={{
-              flex: 1,
-              padding: '8px 12px',
-              border: 'none',
-              borderRadius: 6,
-              background: authMethod === 'pin' ? 'rgba(16,185,129,.2)' : 'transparent',
-              color: authMethod === 'pin' ? '#10b981' : '#64748b',
-              cursor: 'pointer',
-              fontSize: 12,
-              fontWeight: 600,
-              fontFamily: 'inherit',
-              transition: 'all 0.2s'
-            }}
-          >
-            PIN
-          </button>
-          <button
-            onClick={() => setAuthMethod('email')}
-            style={{
-              flex: 1,
-              padding: '8px 12px',
-              border: 'none',
-              borderRadius: 6,
-              background: authMethod === 'email' ? 'rgba(16,185,129,.2)' : 'transparent',
-              color: authMethod === 'email' ? '#10b981' : '#64748b',
-              cursor: 'pointer',
-              fontSize: 12,
-              fontWeight: 600,
-              fontFamily: 'inherit',
-              transition: 'all 0.2s'
-            }}
-          >
-            Email
-          </button>
-        </div>
-
-        {/* Error Message */}
-        {error && (
-          <div style={{
-            background: 'rgba(239,68,68,.1)',
-            border: '1px solid rgba(239,68,68,.3)',
-            color: '#fca5a5',
-            padding: '10px 12px',
-            borderRadius: 8,
-            fontSize: 13,
-            marginBottom: 16
-          }}>
-            {error}
-          </div>
-        )}
-
-        {/* PIN Authentication */}
-        {authMethod === 'pin' && (
-          <>
-            <Inp 
-              label="Business Name" 
-              placeholder="e.g. PowerFit Gym" 
-              value={pinForm.businessName} 
-              onChange={e => setPinForm({ ...pinForm, businessName: e.target.value })}
-              disabled={loading}
-            />
-            <Inp 
-              label="PIN" 
-              type="password" 
-              placeholder="Your PIN" 
-              value={pinForm.pin} 
-              onChange={e => setPinForm({ ...pinForm, pin: e.target.value })}
-              disabled={loading}
-            />
-            <p style={{ color: '#64748b', fontSize: 12, textAlign: 'center', margin: '12px 0' }}>
-              Demo: <b style={{ color: '#94a3b8' }}>PowerFit Gym</b> / PIN: <b style={{ color: '#94a3b8' }}>1234</b>
-            </p>
-          </>
-        )}
-
-        {/* Email Authentication */}
-        {authMethod === 'email' && (
-          <>
-            <Inp 
-              label="Email" 
-              type="email"
-              placeholder="your@email.com" 
-              value={emailForm.email} 
-              onChange={e => setEmailForm({ ...emailForm, email: e.target.value })}
-              disabled={loading}
-            />
-            <Inp 
-              label="Password" 
-              type="password" 
-              placeholder="Your password" 
-              value={emailForm.password} 
-              onChange={e => setEmailForm({ ...emailForm, password: e.target.value })}
-              disabled={loading}
-            />
-            <p style={{ color: '#64748b', fontSize: 12, textAlign: 'center', margin: '12px 0' }}>
-              Demo: <b style={{ color: '#94a3b8' }}>demo@example.com</b> / Pass: <b style={{ color: '#94a3b8' }}>Demo@123</b>
-            </p>
-          </>
-        )}
-
-        {/* Remember Me Checkbox */}
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, cursor: 'pointer', color: '#cbd5e1' }}>
-          <input
-            type="checkbox"
-            checked={rememberMe}
-            onChange={e => setRememberMe(e.target.checked)}
+        {mode === 'login' && <>
+          <Inp
+            label="Email"
+            type="email"
+            placeholder="your@email.com"
+            value={emailForm.email}
+            onChange={event => setEmailForm({ ...emailForm, email: event.target.value })}
             disabled={loading}
-            style={{ cursor: 'pointer', width: 16, height: 16 }}
           />
-          <span style={{ fontSize: 13 }}>Remember me on this device</span>
-        </label>
-
-        <Btn onClick={handleLogin} disabled={loading} style={{ opacity: loading ? 0.6 : 1, cursor: loading ? 'not-allowed' : 'pointer' }}>
-          {loading ? 'Signing in...' : 'Login →'}
-        </Btn>
-      </div>
-
-      <div style={{ textAlign: 'center', marginBottom: 16 }}>
-        <span style={{ color: '#64748b', fontSize: 14 }}>New owner? </span>
-        <button 
-          style={{ background: 'none', border: 'none', color: '#10b981', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }} 
-          onClick={onRegister}
-          disabled={loading}
-        >
-          Create Account
-        </button>
-      </div>
-
-      {/* Google Sign-In Button */}
-      {googleLoaded && (
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-          <div style={{ textAlign: 'center', width: '100%' }}>
-            <span style={{ color: '#64748b', fontSize: 12 }}>or sign in with:</span>
+          <Inp
+            label="Password"
+            type="password"
+            placeholder="Your password"
+            value={emailForm.password}
+            onChange={event => setEmailForm({ ...emailForm, password: event.target.value })}
+            disabled={loading}
+          />
+          {error && <div role="alert" style={{ background: 'rgba(239,68,68,.1)', border: '1px solid rgba(239,68,68,.3)', color: '#fca5a5', padding: '10px 12px', borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{error}</div>}
+          {!isFirebaseConfigured() && <p style={{ color: '#fbbf24', fontSize: 12, margin: '0 0 14px' }}>Email login and password reset require Firebase configuration. See the Firebase setup instructions in README.</p>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+            <button type="button" onClick={() => changeMode('forgot')} disabled={loading} style={{ background: 'none', border: 'none', color: '#10b981', cursor: 'pointer', fontSize: 12, fontFamily: 'inherit' }}>Forgot password?</button>
           </div>
-          <div ref={googleButtonRef} style={{ maxWidth: '100%', width: '100%' }}></div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, cursor: 'pointer', color: '#cbd5e1' }}>
+            <input type="checkbox" checked={rememberMe} onChange={event => setRememberMe(event.target.checked)} disabled={loading} style={{ cursor: 'pointer', width: 16, height: 16 }}/>
+            <span style={{ fontSize: 13 }}>Remember me on this device</span>
+          </label>
+          <Btn onClick={handleEmailLogin} disabled={loading}>{loading ? 'Signing in...' : 'Login →'}</Btn>
+        </>}
+
+        {mode === 'forgot' && <>
+          <button type="button" onClick={() => changeMode('login')} style={{ background: 'none', border: 'none', color: '#10b981', cursor: 'pointer', marginBottom: 18, fontSize: 13, fontFamily: 'inherit' }}>← Back to login</button>
+          <h2 style={{ color: '#fff', fontSize: 18, margin: '0 0 8px' }}>Reset your password</h2>
+          <p style={{ color: '#64748b', fontSize: 13, margin: '0 0 18px' }}>Enter your account email and we’ll send you a password reset link.</p>
+          <Inp label="Email" type="email" placeholder="your@email.com" value={resetEmail} onChange={event => setResetEmail(event.target.value)} disabled={loading}/>
+          {error && <div role="alert" style={{ background: 'rgba(239,68,68,.1)', border: '1px solid rgba(239,68,68,.3)', color: '#fca5a5', padding: '10px 12px', borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{error}</div>}
+          {success && <div role="status" style={{ background: 'rgba(16,185,129,.1)', border: '1px solid rgba(16,185,129,.3)', color: '#6ee7b7', padding: '10px 12px', borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{success}</div>}
+          <Btn onClick={handlePasswordReset} disabled={loading}>{loading ? 'Sending...' : 'Send reset email'}</Btn>
+        </>}
+
+        {mode === 'migrate' && <>
+          <button type="button" onClick={() => changeMode('login')} style={{ background: 'none', border: 'none', color: '#10b981', cursor: 'pointer', marginBottom: 18, fontSize: 13, fontFamily: 'inherit' }}>← Back to login</button>
+          <h2 style={{ color: '#fff', fontSize: 18, margin: '0 0 8px' }}>Move PIN account to email</h2>
+          <p style={{ color: '#64748b', fontSize: 13, margin: '0 0 18px' }}>Verify your existing business and PIN, then add email sign-in. Your clients and settings on this device will be kept.</p>
+          <Inp label="Business name" placeholder="Your business name" value={migrationForm.businessName} onChange={event => setMigrationForm({ ...migrationForm, businessName: event.target.value })} disabled={loading}/>
+          <Inp label="Existing PIN" type="password" placeholder="Your current PIN" value={migrationForm.pin} onChange={event => setMigrationForm({ ...migrationForm, pin: event.target.value })} disabled={loading}/>
+          <Inp label="New email" type="email" placeholder="your@email.com" value={migrationForm.email} onChange={event => setMigrationForm({ ...migrationForm, email: event.target.value })} disabled={loading}/>
+          <Inp label="Create password" type="password" placeholder="Create a strong password" value={migrationForm.password} onChange={event => setMigrationForm({ ...migrationForm, password: event.target.value })} disabled={loading}/>
+          <Inp label="Confirm password" type="password" placeholder="Confirm your password" value={migrationForm.confirmPassword} onChange={event => setMigrationForm({ ...migrationForm, confirmPassword: event.target.value })} disabled={loading}/>
+          {error && <div role="alert" style={{ background: 'rgba(239,68,68,.1)', border: '1px solid rgba(239,68,68,.3)', color: '#fca5a5', padding: '10px 12px', borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{error}</div>}
+          <Btn onClick={handlePinMigration} disabled={loading}>{loading ? 'Moving account...' : 'Continue with email'}</Btn>
+        </>}
+      </div>
+
+      {mode === 'login' && <>
+        <div style={{ textAlign: 'center', marginBottom: 16 }}>
+          <span style={{ color: '#64748b', fontSize: 14 }}>New owner? </span>
+          <button style={{ background: 'none', border: 'none', color: '#10b981', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }} onClick={onRegister} disabled={loading}>Create Account</button>
         </div>
-      )}
+        {googleLoaded && (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+            <div style={{ textAlign: 'center', width: '100%' }}><span style={{ color: '#64748b', fontSize: 12 }}>or sign in with:</span></div>
+            <div ref={googleButtonRef} style={{ maxWidth: '100%', width: '100%' }}></div>
+          </div>
+        )}
+      </>}
     </div>
   );
 }

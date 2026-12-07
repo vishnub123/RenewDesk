@@ -12,15 +12,13 @@
 
 [![Live Demo](https://img.shields.io/badge/🚀_Live_Demo-renew--desk.vercel.app-10b981?style=for-the-badge&labelColor=0d1117)](https://renew-desk.vercel.app/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=61DAFB&labelColor=0d1117)](https://react.dev/)
-[![Vite](https://img.shields.io/badge/Vite-5-646CFF?style=for-the-badge&logo=vite&labelColor=0d1117)](https://vitejs.dev/)
+[![Vite](https://img.shields.io/badge/Vite-6-646CFF?style=for-the-badge&logo=vite&labelColor=0d1117)](https://vitejs.dev/)
 [![Vercel](https://img.shields.io/badge/Deployed-Vercel-white?style=for-the-badge&logo=vercel&logoColor=white&labelColor=0d1117)](https://vercel.com/)
 [![License](https://img.shields.io/badge/License-MIT-eab308?style=for-the-badge&labelColor=0d1117)](LICENSE)
 
 <br/>
 
 > 🔗 **[https://renew-desk.vercel.app/](https://renew-desk.vercel.app/)**
->
-> Demo login — **Business:** `PowerFit Gym` &nbsp;·&nbsp; **PIN:** `1234`
 
 </div>
 
@@ -61,8 +59,10 @@
 - 💬 **WhatsApp reminders** — One-tap pre-filled messages with optional personal notes
 - 🎉 **Welcome messages** — Auto-send a welcome summary when a new client is added
 - 📌 **Custom fields** — Add any extra fields (text / number) to your client form
-- ⚙️ **Settings panel** — Manage course lists (coaching) and sport lists (club)
-- 🔐 **Multi-owner login** — PIN-protected accounts, each business has its own data
+- 🖼️ **Business logo** — Upload or change your business logo from Settings
+- ⚙️ **Settings panel** — Manage course lists (coaching), sport lists (club), and your business logo
+- 🔐 **Email login and password recovery** — Firebase Authentication sends secure password-reset emails; existing PIN owners can migrate to email login
+- 🔑 **Google sign-in** — Sign in with Google as an alternative
 
 ---
 
@@ -96,6 +96,20 @@ npm run dev
 
 Open **http://localhost:5173** in your browser.
 
+### Configure email authentication
+
+Email login, account creation, and password reset require a Firebase project:
+
+1. Create a Firebase project and add a Web app.
+2. In **Authentication → Sign-in method**, enable **Email/Password**.
+3. In **Authentication → Settings → Authorized domains**, add `localhost` and your deployed domain.
+4. Copy the web app's API key, auth domain, project ID, and app ID into `.env` using `.env.example` as a template.
+5. Add the same `VITE_FIREBASE_*` values to your Vercel project environment variables and redeploy.
+
+Firebase sends the password-reset email using the project's email template.
+
+Client and settings data remain stored in that browser's local storage; Firebase is used for authentication and password reset.
+
 | Command | Description |
 |---|---|
 | `npm run dev` | Start local development server |
@@ -125,7 +139,7 @@ Every `git push` auto-redeploys. 🚀
 ## 🛠 Tech Stack
 
 ```
-React 18 · Vite 5 · lucide-react · WhatsApp deep links · Vercel
+React 18 · Vite 6 · lucide-react · WhatsApp deep links · Vercel
 ```
 
 

@@ -14,11 +14,11 @@ export default function ClientFormModal({ cf, setCf, editId, biz, settings, onSa
       <Inp label="Full Name *" placeholder="Client's full name" value={cf.name} onChange={e=>setCf({...cf,name:e.target.value})}/>
       <Inp label="Mobile (WhatsApp) *" placeholder="e.g. 919876543210" value={cf.mobile} onChange={e=>setCf({...cf,mobile:e.target.value})}/>
       <TypeFields biz={biz} cf={cf} setCf={setCf} settings={settings}/>
-      <Inp label={biz==='hostel'?'Monthly Rent (Rs.) *':'Amount Paid (Rs.) *'} type="number" value={cf.amount} onChange={e=>setCf({...cf,amount:e.target.value})}/>
+      <Inp label={editId ? (biz==='hostel'?'Monthly Rent (Rs.) — fixed after creation':'Amount Paid (Rs.) — fixed after creation') : (biz==='hostel'?'Monthly Rent (Rs.) *':'Amount Paid (Rs.) *')} type="number" value={cf.amount} onChange={e=>setCf({...cf,amount:e.target.value})} onWheel={e=>e.currentTarget.blur()} readOnly={Boolean(editId)}/>
       <Inp label="Start Date *" type="date" value={cf.startDate} onChange={e=>setCf({...cf,startDate:e.target.value})}/>
       <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10 }}>
         <Inp label="Duration *" type="number" min="1" value={cf.durationValue} onChange={e=>setCf({...cf,durationValue:e.target.value})}/>
-        <Sel label="Period" value={cf.durationType} onChange={e=>setCf({...cf,durationType:e.target.value})}><option value="days">Days</option><option value="months">Months</option></Sel>
+        <Sel label="Period" value={cf.durationType} onChange={e=>setCf({...cf,durationType:e.target.value})}><option value="days">Days</option><option value="months">Months</option><option value="years">Years</option></Sel>
       </div>
       {settings.customFields.map(f=>(<Inp key={f.id} label={f.label} type={f.type} placeholder={`Enter ${f.label.toLowerCase()}`} value={(cf.customData||{})[f.label]||''} onChange={e=>setCf({...cf,customData:{...(cf.customData||{}),[f.label]:e.target.value}})}/>))}
       <Inp label="Notes (optional)" placeholder="Any extra notes..." value={cf.notes} onChange={e=>setCf({...cf,notes:e.target.value})}/>

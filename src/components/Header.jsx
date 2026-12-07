@@ -7,7 +7,9 @@ export default function Header({ owner, alertsCount, onAlertsClick, onLogout }) 
     <div style={{ padding:'44px 20px 14px', background:'linear-gradient(180deg,rgba(16,185,129,.08) 0%,transparent 100%)' }}>
       <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center' }}>
         <div style={{ display:'flex', alignItems:'center', gap:10 }}>
-          <div style={{ width:40, height:40, background:'linear-gradient(135deg,#10b981,#059669)', borderRadius:12, display:'flex', alignItems:'center', justifyContent:'center', fontSize:20 }}>{bizIcon}</div>
+          {owner.businessLogo
+            ? <img src={owner.businessLogo} alt="" style={{ width:40, height:40, objectFit:'contain', borderRadius:12, background:'rgba(255,255,255,.08)' }}/>
+            : <div style={{ width:40, height:40, background:'linear-gradient(135deg,#10b981,#059669)', borderRadius:12, display:'flex', alignItems:'center', justifyContent:'center', fontSize:20 }}>{bizIcon}</div>}
           <div>
             <div style={{ color:'#fff', fontWeight:800, fontSize:15 }}>{owner.businessName}</div>
             <div style={{ color:'#64748b', fontSize:12 }}>{owner.ownerName}</div>

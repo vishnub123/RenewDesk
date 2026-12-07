@@ -1,24 +1,32 @@
-import { createContext, useState, useEffect } from 'react';
+import { createContext, useState, useEffect, useRef } from 'react';
 import { INIT_OWNERS } from '../data/seed';
 import { defaultSettings } from '../data/seed';
 import { parseGoogleToken } from '../utils/googleAuth';
+import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut
+} from 'firebase/auth';
+import { getFirebaseAuth, isFirebaseConfigured } from '../utils/firebaseClient';
 
 export const AuthContext = createContext();
 
 export default function AuthProvider({ children }) {
   const [owner, setOwnerState] = useState(null);
   const [rememberMe, setRememberMe] = useState(false);
-  const [authMethod, setAuthMethod] = useState('pin'); // 'pin' or 'email'
   const [loading, setLoading] = useState(true);
   const [owners, setOwners] = useState([]);
+  const ownersRef = useRef([]);
+  const resettingLegacyEmailRef = useRef(null);
   const [allClientsData, setAllClientsData] = useState({});
   const [allSettingsData, setAllSettingsData] = useState({});
 
   // Load from localStorage on mount
   useEffect(() => {
     const savedOwners = localStorage.getItem('subtrack_owners');
-    const savedCurrentOwner = localStorage.getItem('subtrack_currentOwner');
-    const savedAuthMethod = localStorage.getItem('subtrack_authMethod');
     const savedClientsData = localStorage.getItem('subtrack_clients');
     const savedSettingsData = localStorage.getItem('subtrack_settings');
     
@@ -31,6 +39,7 @@ export default function AuthProvider({ children }) {
       }
     }
     setOwners(parsedOwners);
+    ownersRef.current = parsedOwners;
 
     // Initialize clients and settings
     let clients = {};
@@ -65,21 +74,49 @@ export default function AuthProvider({ children }) {
     setAllClientsData(clients);
     setAllSettingsData(settings);
 
-    // Restore current owner if exists
-    if (savedCurrentOwner) {
-      try {
-        const currentOwner = JSON.parse(savedCurrentOwner);
-        setOwnerState(currentOwner);
-      } catch (e) {
-        console.error('Error restoring session:', e);
+    setRememberMe(localStorage.getItem('subtrack_rememberMe') === 'true');
+
+    const restoreOwner = firebaseUser => {
+      if (firebaseUser?.email) {
+        if (resettingLegacyEmailRef.current === firebaseUser.email.toLowerCase()) {
+          setOwnerState(null);
+          localStorage.removeItem('subtrack_currentOwner');
+          setLoading(false);
+          return;
+        }
+        const matchingOwner = ownersRef.current.find(
+          savedOwner => savedOwner.email?.toLowerCase() === firebaseUser.email.toLowerCase()
+        );
+        if (matchingOwner) {
+          setOwnerState(matchingOwner);
+          localStorage.setItem('subtrack_currentOwner', JSON.stringify(matchingOwner));
+        } else {
+          setOwnerState(null);
+          localStorage.removeItem('subtrack_currentOwner');
+        }
+      } else {
+        const savedCurrentOwner = localStorage.getItem('subtrack_currentOwner');
+        try {
+          const currentOwner = savedCurrentOwner ? JSON.parse(savedCurrentOwner) : null;
+          if (currentOwner?.authMethod === 'google') {
+            setOwnerState(currentOwner);
+          } else {
+            setOwnerState(null);
+            localStorage.removeItem('subtrack_currentOwner');
+          }
+        } catch (e) {
+          console.error('Error restoring session:', e);
+          setOwnerState(null);
+          localStorage.removeItem('subtrack_currentOwner');
+        }
       }
-    }
+      setLoading(false);
+    };
 
-    if (savedAuthMethod) {
-      setAuthMethod(savedAuthMethod);
+    if (isFirebaseConfigured()) {
+      return onAuthStateChanged(getFirebaseAuth(), restoreOwner);
     }
-
-    setLoading(false);
+    restoreOwner(null);
   }, []);
 
   // Persist owners whenever they change
@@ -112,11 +149,6 @@ export default function AuthProvider({ children }) {
     }
   }, [allSettingsData]);
 
-  // Persist auth method
-  useEffect(() => {
-    localStorage.setItem('subtrack_authMethod', authMethod);
-  }, [authMethod]);
-
   const setOwner = (newOwner) => {
     setOwnerState(newOwner);
     if (rememberMe && newOwner) {
@@ -124,10 +156,24 @@ export default function AuthProvider({ children }) {
     }
   };
 
-  const logout = () => {
+  const logout = async () => {
+    if (isFirebaseConfigured() && getFirebaseAuth().currentUser) {
+      await firebaseSignOut(getFirebaseAuth());
+    }
     setOwnerState(null);
     localStorage.removeItem('subtrack_currentOwner');
     localStorage.removeItem('subtrack_rememberMe');
+  };
+
+  const replaceOwner = (updatedOwner) => {
+    const updatedOwners = ownersRef.current.map(existingOwner =>
+      existingOwner.id === updatedOwner.id ? updatedOwner : existingOwner
+    );
+    ownersRef.current = updatedOwners;
+    setOwners(updatedOwners);
+    if (owner?.id === updatedOwner.id) {
+      setOwner(updatedOwner);
+    }
   };
 
   const addOwner = (newOwnerData) => {
@@ -136,7 +182,9 @@ export default function AuthProvider({ children }) {
       ...newOwnerData
     };
     
-    setOwners(prev => [...prev, newOwner]);
+    const updatedOwners = [...ownersRef.current, newOwner];
+    ownersRef.current = updatedOwners;
+    setOwners(updatedOwners);
     
     // Initialize empty clients and settings for new owner
     setAllClientsData(prev => ({
@@ -150,6 +198,153 @@ export default function AuthProvider({ children }) {
     }));
     
     return newOwner;
+  };
+
+  const registerEmailOwner = async ({ ownerName, businessName, businessType, email, password }) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (ownersRef.current.some(existingOwner => existingOwner.email?.toLowerCase() === normalizedEmail)) {
+      throw new Error('Email already registered');
+    }
+
+    const credential = await createUserWithEmailAndPassword(
+      getFirebaseAuth(),
+      normalizedEmail,
+      password
+    );
+    const newOwner = {
+      id: credential.user.uid,
+      ownerName,
+      businessName,
+      businessType,
+      email: normalizedEmail,
+      authMethod: 'email'
+    };
+    addOwner(newOwner);
+    setOwner(newOwner);
+    return newOwner;
+  };
+
+  const signInWithEmail = async (email, password) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const legacyOwner = ownersRef.current.find(
+      existingOwner => existingOwner.email?.toLowerCase() === normalizedEmail
+    );
+    const auth = getFirebaseAuth();
+    let credential;
+
+    try {
+      credential = await signInWithEmailAndPassword(auth, normalizedEmail, password);
+    } catch (error) {
+      const invalidCredentials = [
+        'auth/invalid-credential',
+        'auth/invalid-login-credentials',
+        'auth/user-not-found',
+        'auth/wrong-password'
+      ].includes(error.code);
+      if (!invalidCredentials || !legacyOwner || legacyOwner.password !== password) {
+        throw error;
+      }
+      credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+    }
+
+    const matchedOwner = ownersRef.current.find(
+      existingOwner => existingOwner.email?.toLowerCase() === credential.user.email?.toLowerCase()
+    );
+    if (!matchedOwner) {
+      await firebaseSignOut(auth);
+      throw new Error('This email has no RenewDesk business profile on this device. Use the device where the account was created or migrate the PIN account.');
+    }
+
+    const { password: legacyPassword, ...ownerWithoutPassword } = matchedOwner;
+    const signedInOwner = { ...ownerWithoutPassword, authMethod: 'email' };
+    if (legacyPassword || matchedOwner.authMethod !== 'email') {
+      replaceOwner(signedInOwner);
+    }
+    setOwner(signedInOwner);
+    return signedInOwner;
+  };
+
+  const migratePinOwner = async ({ businessName, pin, email, password }) => {
+    const existingOwner = ownersRef.current.find(
+      candidate => candidate.businessName.trim().toLowerCase() === businessName.trim().toLowerCase()
+        && String(candidate.pin) === String(pin)
+    );
+    if (!existingOwner) {
+      throw new Error('Business name or PIN is incorrect.');
+    }
+    if (existingOwner.email && existingOwner.authMethod !== 'pin') {
+      throw new Error('This account already has an email login. Sign in with that email instead.');
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (ownersRef.current.some(candidate =>
+      candidate.id !== existingOwner.id && candidate.email?.toLowerCase() === normalizedEmail
+    )) {
+      throw new Error('Email already registered');
+    }
+
+    await createUserWithEmailAndPassword(getFirebaseAuth(), normalizedEmail, password);
+    const { pin: oldPin, password: oldPassword, ...ownerWithoutCredentials } = existingOwner;
+    const migratedOwner = {
+      ...ownerWithoutCredentials,
+      email: normalizedEmail,
+      authMethod: 'email'
+    };
+    replaceOwner(migratedOwner);
+    setOwner(migratedOwner);
+    return migratedOwner;
+  };
+
+  const resetPassword = async (email) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) throw new Error('Enter your email address.');
+
+    const auth = getFirebaseAuth();
+    const legacyOwner = ownersRef.current.find(
+      existingOwner => existingOwner.email?.toLowerCase() === normalizedEmail
+        && typeof existingOwner.password === 'string'
+    );
+    let newlyCreatedUser = null;
+
+    if (legacyOwner) {
+      resettingLegacyEmailRef.current = normalizedEmail;
+      const randomBytes = crypto.getRandomValues(new Uint8Array(32));
+      const temporaryPassword = `${Array.from(randomBytes, byte => byte.toString(16).padStart(2, '0')).join('')}Aa1!`;
+      try {
+        const credential = await createUserWithEmailAndPassword(auth, normalizedEmail, temporaryPassword);
+        newlyCreatedUser = credential.user;
+      } catch (error) {
+        if (error.code !== 'auth/email-already-in-use') {
+          resettingLegacyEmailRef.current = null;
+          throw error;
+        }
+      }
+    }
+
+    try {
+      await sendPasswordResetEmail(auth, normalizedEmail);
+      if (legacyOwner) {
+        const { password: legacyPassword, ...ownerWithoutPassword } = legacyOwner;
+        replaceOwner({ ...ownerWithoutPassword, authMethod: 'email' });
+      }
+    } catch (error) {
+      if (newlyCreatedUser) {
+        try {
+          await deleteUser(newlyCreatedUser);
+        } catch (cleanupError) {
+          console.error('Could not remove temporary Firebase account after reset email failure:', cleanupError);
+        }
+      }
+      throw error;
+    } finally {
+      try {
+        if (newlyCreatedUser && auth.currentUser?.uid === newlyCreatedUser.uid) {
+          await firebaseSignOut(auth);
+        }
+      } finally {
+        resettingLegacyEmailRef.current = null;
+      }
+    }
   };
 
   const handleGoogleSignIn = (googleData) => {
@@ -184,10 +379,7 @@ export default function AuthProvider({ children }) {
   };
 
   const updateOwner = (updatedOwner) => {
-    setOwners(prev => prev.map(o => o.id === updatedOwner.id ? updatedOwner : o));
-    if (owner?.id === updatedOwner.id) {
-      setOwner(updatedOwner);
-    }
+    replaceOwner(updatedOwner);
   };
 
   const getClientData = () => allClientsData[owner?.id] || [];
@@ -216,9 +408,11 @@ export default function AuthProvider({ children }) {
     handleGoogleSignIn,
     rememberMe,
     setRememberMe,
-    authMethod,
-    setAuthMethod,
     loading,
+    registerEmailOwner,
+    signInWithEmail,
+    migratePinOwner,
+    resetPassword,
     // Client and settings management
     allClientsData,
     setAllClientsData,

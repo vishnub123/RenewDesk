@@ -98,7 +98,7 @@ export default function RegisterPage({ onBack }) {
       </div>}
 
       <Inp label="Confirm Password *" type="password" placeholder="Confirm your password" value={emailForm.confirmPassword} onChange={event => setEmailForm({ ...emailForm, confirmPassword: event.target.value })} disabled={loading}/>
-      <Btn onClick={handleRegister} disabled={loading} sx={{ marginTop: 8 }}>{loading ? 'Creating Account...' : 'Create Account 🚀'}</Btn>
+      <Btn onClick={handleRegister} disabled={loading} sx={{ marginTop: 8 }}>{loading ? 'Creating Account...' : 'Create Account'}</Btn>
     </div>
   );
 }
